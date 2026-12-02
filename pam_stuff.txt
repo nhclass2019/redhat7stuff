@@ -1,0 +1,77 @@
+---
+# Expected tunables (from defaults/main.yml, group_vars/, or vars_files):
+#   authselect_profile: "ldap-enforce"
+#   authselect_base_profile: "sssd"
+#   authselect_mkhomedir_umask: "0077"
+
+- name: Ensure oddjob and oddjob-mkhomedir packages are installed
+  ansible.builtin.dnf:
+    name:
+      - oddjob
+      - oddjob-mkhomedir
+    state: present
+
+- name: Ensure oddjobd service is enabled and running
+  ansible.builtin.systemd_service:
+    name: oddjobd
+    state: started
+    enabled: true
+
+- name: Create custom authselect profile if it does not exist
+  ansible.builtin.command:
+    argv:
+      - authselect
+      - create-profile
+      - "{{ authselect_profile | default('ldap-enforce') }}"
+      - "--base-on={{ authselect_base_profile | default('sssd') }}"
+  args:
+    creates: "/etc/authselect/custom/{{ authselect_profile | default('ldap-enforce') }}"
+
+- name: Enforce unconditional pam_oddjob_mkhomedir line in custom templates
+  ansible.builtin.lineinfile:
+    path: "/etc/authselect/custom/{{ authselect_profile | default('ldap-enforce') }}/{{ item }}"
+    regexp: 'pam_oddjob_mkhomedir\.so'
+    line: "session     optional                                     pam_oddjob_mkhomedir.so umask={{ authselect_mkhomedir_umask | default('0077') }}"
+    state: present
+  loop:
+    - system-auth
+    - password-auth
+  register: mkhomedir_template_edit
+
+- name: Check currently active authselect profile
+  ansible.builtin.command:
+    argv:
+      - authselect
+      - current
+      - --raw
+  register: authselect_current
+  changed_when: false
+  failed_when: false
+
+- name: Select custom authselect profile if not already active
+  ansible.builtin.command:
+    argv:
+      - authselect
+      - select
+      - "custom/{{ authselect_profile | default('ldap-enforce') }}"
+      - --force
+  when: >
+    not (authselect_current.stdout | default('')).startswith(
+      'custom/' ~ (authselect_profile | default('ldap-enforce'))
+    )
+
+- name: Apply template changes if custom profile is already active
+  ansible.builtin.command:
+    argv:
+      - authselect
+      - apply-changes
+  when:
+    - (authselect_current.stdout | default('')).startswith('custom/' ~ (authselect_profile | default('ldap-enforce')))
+    - mkhomedir_template_edit.changed
+
+- name: Validate active authselect configuration
+  ansible.builtin.command:
+    argv:
+      - authselect
+      - check
+  changed_when: false
