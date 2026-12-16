@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  echo "Usage: $0 [--check | --remove] <file_or_directory>"
+  exit 1
+}
+
+[[ $# -ne 2 ]] && usage
+
+MODE="$1"
+TARGET="$2"
+
+[[ "$MODE" != "--check" && "$MODE" != "--remove" ]] && usage
+[[ ! -e "$TARGET" ]] && { echo "Error: '$TARGET' not found."; exit 1; }
+
+check_file() {
+  local file="$1"
+  local issues=()
+
+  # Check for UTF-8 BOM
+  if [[ "$(head -c 3 "$file" | od -An -tx1 | tr -d ' \n')" == "efbbbf" ]]; then
+    issues+=("UTF-8 BOM")
+  fi
+
+  # Check for ^M (\r)
+  if LC_ALL=C grep -q $'\r' "$file"; then
+    issues+=("^M (\\r)")
+  fi
+
+  if (( ${#issues[@]} > 0 )); then
+    echo "[DIRTY] $file -> ${issues[*]}"
+    return 1
+  else
+    echo "[CLEAN] $file"
+    return 0
+  fi
+}
+
+remove_file() {
+  local file="$1"
+  sed -i.bak $'1s/^\xEF\xBB\xBF//; s/\r//g' "$file" && rm -f "${file}.bak"
+  echo "[FIXED] $file"
+}
+
+process_target() {
+  local file="$1"
+  # Skip empty or binary files
+  [[ ! -s "$file" ]] && return 0
+  grep -Iq . "$file" || return 0
+
+  if [[ "$MODE" == "--check" ]]; then
+    check_file "$file" || DIRTY_FOUND=1
+  else
+    remove_file "$file"
+  fi
+}
+
+DIRTY_FOUND=0
+
+if [[ -f "$TARGET" ]]; then
+  process_target "$TARGET"
+elif [[ -d "$TARGET" ]]; then
+  while IFS= read -r -d '' file; do
+    process_target "$file"
+  done < <(find "$TARGET" -type f -print0)
+fi
+
+exit "$DIRTY_FOUND"
